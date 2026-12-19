@@ -1,24 +1,24 @@
 # repx
 
-[![Bash CI](https://github.com/Anyrta/repx/actions/workflows/ci.yml/badge.svg)](https://github.com/Anyrta/repx/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.2.0-blue.svg)](https://github.com/Anyrta/repx/releases)
+[![Go CI](https://github.com/Anyrta/repx/actions/workflows/ci.yml/badge.svg)](https://github.com/Anyrta/repx/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-v2.0.0-blue.svg)](https://github.com/Anyrta/repx/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ```text
 ╦═╗┌─┐┌─┐─┐ ┬
 ╠╦╝├┤ ├─┘┌┴┬┘
-╩╚═└─┘┴  ┴ └─  v1.2.0
+╩╚═└─┘┴  ┴ └─  v2.0.0
 
         fast & safe line text transformer
 ```
 
-**repx** is a zero-dependency Bash CLI tool for fast, safe line-by-line text transformation. It is designed to replace messy `sed`/`awk` one-liners with clean, readable flags, safe in-place editing, and pipe-friendly monochrome output.
+**repx** is a fast, zero-dependency Go CLI tool for safe line-by-line text transformation. It is designed to replace messy `sed`/`awk` one-liners with clean, readable flags, atomic in-place editing, and pipe-friendly monochrome output.
 
 ## Features
 
-- **Zero dependencies** — Pure Bash (4+ required for `--dedup`).
+- **Zero dependencies & cross-platform** — Compiled Go binary that runs identically on Linux, macOS, Termux, and Windows without relying on Bash versions.
 - **Pipe-friendly** — Banners and status logs (`[INF]`, `[OK]`, `[WRN]`, `[ERR]`, `[DBG]`) go strictly to `stderr`, keeping `stdout` clean for Unix pipelines.
-- **Safe in-place editing** — Uses atomic temp files (`mktemp` + `mv`) with multi-file support (`*.txt`), `.bak` backups (`-b`), and dry-run previews (`-n`).
+- **Safe in-place editing** — Uses atomic temp files with multi-file support (`*.txt`), `.bak` backups (`-b`), and dry-run previews (`-n`).
 - **Line templating** — Format output with `{line}` and `{n}` placeholders (`-t`).
 - **Order-preserving deduplication** — Remove duplicate lines without sorting (`--dedup`).
 - **Filtering & casing** — Filter with `--keep`/`--drop`, trim whitespace (`--trim`), skip blank lines (`--skip-empty`), and convert case (`--upper`/`--lower`).
@@ -27,26 +27,22 @@
 
 ## Installation
 
-### Quick Install (Linux / Termux / macOS)
+### Using `go install`
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Anyrta/repx/main/install.sh | bash
+go install github.com/Anyrta/repx/v2@latest
 ```
 
-### Manual Install
+### Build from Source
 
 ```bash
 git clone https://github.com/Anyrta/repx.git
 cd repx
-chmod +x src/repx
-sudo ln -s "$(pwd)/src/repx" /usr/local/bin/repx
+go build -o repx .
+sudo mv repx /usr/local/bin/repx
 ```
 
-To uninstall:
-
-```bash
-sudo rm -f /usr/local/bin/repx
-```
+> Looking for the legacy Bash version (`v1.2.0`)? It is preserved on the [`legacy-bash`](https://github.com/Anyrta/repx/tree/legacy-bash) branch.
 
 ## Usage
 
@@ -54,6 +50,8 @@ sudo rm -f /usr/local/bin/repx
 Usage: repx [file...] [options]
    or: cat [file] | repx [options]
 ```
+
+For full documentation and real-world recipes, visit the [repx Wiki](https://github.com/Anyrta/repx/wiki).
 
 ### Common Examples
 
@@ -138,17 +136,11 @@ When combining multiple flags, `repx` processes each line in this exact order:
 
 ## Development
 
-Run the functional test suite:
+Run tests and checks:
 
 ```bash
-chmod +x tests/test_repx.sh
-./tests/test_repx.sh
-```
-
-Lint with ShellCheck:
-
-```bash
-shellcheck src/repx tests/test_repx.sh
+go test -v ./...
+go vet ./...
 ```
 
 ## License
