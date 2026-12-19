@@ -50,4 +50,12 @@ echo "dashfile" > "$TMP_DIR/-weird.txt"
 out=$("$SCRIPT" -af "> " -q -- "$TMP_DIR/-weird.txt")
 test "$out" = "> dashfile" || { echo "FAIL Test 9: got '$out'"; exit 1; }
 
+echo "=== Test 10: Multi-file in-place edit ==="
+echo "old a" > "$TMP_DIR/m1.txt"
+echo "old b" > "$TMP_DIR/m2.txt"
+"$SCRIPT" "$TMP_DIR/m1.txt" "$TMP_DIR/m2.txt" -i -s "old" -r "new" -q
+test "$(cat "$TMP_DIR/m1.txt")" = "new a" || { echo "FAIL Test 10 m1"; exit 1; }
+test "$(cat "$TMP_DIR/m2.txt")" = "new b" || { echo "FAIL Test 10 m2"; exit 1; }
+
+
 echo "All tests passed!"

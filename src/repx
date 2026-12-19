@@ -2,12 +2,12 @@
 
 set -o pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 add_first=""
 add_end=""
 output_file=""
-input_file=""
+declare -a input_files=()
 backup_mode=0
 quiet_mode=0
 verbose_mode=0
@@ -55,7 +55,7 @@ EOF
 show_help() {
     show_banner
     cat >&2 <<EOF
-Usage: repx [file] [options]
+Usage: repx [file...] [options]
    or: cat [file] | repx [options]
 
 Options:
@@ -68,9 +68,9 @@ Options:
   -s,  --select    <text>  Text to be replaced (must not be empty)
   -r,  --replace   <text>  Replacement text (can be empty "" to delete text)
   -I,  --ignore-case       Case-insensitive search and replace
-  -o,  --output    <file>  Output file to save changes (default: stdout)
-  -i,  --in-place          Edit the input file directly
-  -b,  --backup            Create a .bak backup of the target file if it exists
+  -o,  --output    <file>  Output file to save changes (single input only)
+  -i,  --in-place          Edit input file(s) directly
+  -b,  --backup            Create a .bak backup of target file(s) if they exist
   -n,  --dry-run           Preview output without modifying any file
        --trim              Remove leading and trailing whitespace on each line
        --skip-empty        Leave empty lines untouched
@@ -78,7 +78,7 @@ Options:
 EOF
 }
 
-# Pre-check -q/--quiet/-silent/--silent before '--'
+# Pre-check -q/--quiet/-silent/--silent sebelum '--'
 for arg in "$@"; do
     [[ "$arg" == "--" ]] && break
     [[ "$arg" == "-q" || "$arg" == "--quiet" || "$arg" == "-silent" || "$arg" == "--silent" ]] && quiet_mode=1
@@ -92,14 +92,9 @@ fi
 end_of_options=0
 while [[ "$#" -gt 0 ]]; do
     if [[ "$end_of_options" -eq 1 ]]; then
-        if [[ -z "$input_file" ]]; then
-            input_file="$1"
-            shift
-            continue
-        else
-            log_err "Multiple input files provided: '$input_file' and '$1'"
-            exit 1
-        fi
+        input_files+=("$1")
+        shift
+        continue
     fi
 
     case "$1" in
@@ -177,18 +172,13 @@ while [[ "$#" -gt 0 ]]; do
         exit 1
         ;;
     *)
-        if [[ -z "$input_file" ]]; then
-            input_file="$1"
-            shift
-        else
-            log_err "Multiple input files provided: '$input_file' and '$1'"
-            exit 1
-        fi
+        input_files+=("$1")
+        shift
         ;;
     esac
 done
 
-# Validation
+# Validasi
 if [[ ${#select_texts[@]} -ne ${#replace_texts[@]} ]]; then
     log_err "Each -s (--select) must have a corresponding -r (--replace)"
     exit 1
@@ -201,24 +191,30 @@ for select in "${select_texts[@]}"; do
     fi
 done
 
-if [[ -n "$input_file" && ! -f "$input_file" ]]; then
-    log_err "Input file not found: $input_file"
-    exit 1
-fi
+for f in "${input_files[@]}"; do
+    if [[ ! -f "$f" ]]; then
+        log_err "Input file not found: $f"
+        exit 1
+    fi
+done
 
 if [[ "$in_place" -eq 1 ]]; then
-    if [[ -z "$input_file" ]]; then
-        log_err "-i/--in-place requires an input file"
+    if [[ ${#input_files[@]} -eq 0 ]]; then
+        log_err "-i/--in-place requires at least one input file"
         exit 1
     fi
     if [[ -n "$output_file" ]]; then
         log_err "Cannot use -i/--in-place and -o/--output together"
         exit 1
     fi
-    output_file="$input_file"
 fi
 
-# Show banner only if stdout is connected to a terminal (not a pipe)
+if [[ -n "$output_file" && ${#input_files[@]} -gt 1 ]]; then
+    log_err "Cannot use -o/--output with multiple input files (use -i/--in-place instead)"
+    exit 1
+fi
+
+# Tampilkan banner hanya jika stdout terhubung ke terminal (bukan pipe)
 if [[ -t 1 ]]; then
     show_banner
 fi
@@ -273,31 +269,54 @@ process_stream() {
     fi
 }
 
-# Execution
-if [[ -n "$input_file" ]]; then
-    log_inf "Reading input from ${input_file}"
-else
-    log_inf "Reading input from stdin"
-fi
-
+# Eksekusi untuk dry-run
 if [[ "$dry_run" -eq 1 ]]; then
     log_wrn "Dry-run mode enabled (no files will be modified)"
-    if [[ -n "$input_file" ]]; then
-        process_stream <"$input_file"
+    if [[ ${#input_files[@]} -gt 0 ]]; then
+        for f in "${input_files[@]}"; do
+            log_inf "Previewing ${f}"
+            process_stream <"$f"
+        done
     else
+        log_inf "Reading input from stdin"
         process_stream
     fi
     log_inf "Preview finished: ${modified_count}/${line_count} lines modified"
     exit 0
 fi
 
+# Eksekusi in-place (mendukung banyak file sekaligus)
+if [[ "$in_place" -eq 1 ]]; then
+    for f in "${input_files[@]}"; do
+        line_count=0
+        modified_count=0
+        log_inf "Processing ${f}"
+        tmp_file=$(mktemp) || { log_err "Failed to create temporary file"; exit 1; }
+        trap 'rm -f "$tmp_file"' EXIT
+
+        process_stream <"$f" >"$tmp_file"
+
+        if [[ "$backup_mode" -eq 1 ]]; then
+            cp "$f" "${f}.bak"
+            log_inf "Backup created: ${f}.bak"
+        fi
+
+        mv "$tmp_file" "$f"
+        log_ok "Saved to ${f} (${modified_count}/${line_count} lines modified)"
+    done
+    exit 0
+fi
+
+# Eksekusi dengan -o (single file atau stdin)
 if [[ -n "$output_file" ]]; then
     tmp_file=$(mktemp) || { log_err "Failed to create temporary file"; exit 1; }
     trap 'rm -f "$tmp_file"' EXIT
 
-    if [[ -n "$input_file" ]]; then
-        process_stream <"$input_file" >"$tmp_file"
+    if [[ ${#input_files[@]} -eq 1 ]]; then
+        log_inf "Reading input from ${input_files[0]}"
+        process_stream <"${input_files[0]}" >"$tmp_file"
     else
+        log_inf "Reading input from stdin"
         process_stream >"$tmp_file"
     fi
 
@@ -309,9 +328,13 @@ if [[ -n "$output_file" ]]; then
     mv "$tmp_file" "$output_file"
     log_ok "Saved to ${output_file} (${modified_count}/${line_count} lines modified)"
 else
-    if [[ -n "$input_file" ]]; then
-        process_stream <"$input_file"
+    if [[ ${#input_files[@]} -gt 0 ]]; then
+        for f in "${input_files[@]}"; do
+            log_inf "Reading input from ${f}"
+            process_stream <"$f"
+        done
     else
+        log_inf "Reading input from stdin"
         process_stream
     fi
     log_ok "Finished: ${modified_count}/${line_count} lines modified"

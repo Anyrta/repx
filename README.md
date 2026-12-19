@@ -28,6 +28,12 @@ cd repx
 chmod +x src/repx
 ```
 
+### Quick Install (Linux / macOS / Termux)
+
+```bash
+curl -sSL [https://raw.githubusercontent.com/Anyrta/repx/main/install.sh](https://raw.githubusercontent.com/Anyrta/repx/main/install.sh) | bash
+```
+
 *(Optional)* Symlink to run `repx` globally:
 
 ```bash
