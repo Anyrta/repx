@@ -2,12 +2,17 @@
 
 set -o pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 
 add_first=""
 add_end=""
 output_file=""
+template_str=""
+case_mode=""
+dedup_mode=0
 declare -a input_files=()
+declare -a keep_filters=()
+declare -a drop_filters=()
 backup_mode=0
 quiet_mode=0
 verbose_mode=0
@@ -67,7 +72,13 @@ Options:
   -ae, --add-end   <text>  Add <text> at the end of each line
   -s,  --select    <text>  Text to be replaced (must not be empty)
   -r,  --replace   <text>  Replacement text (can be empty "" to delete text)
-  -I,  --ignore-case       Case-insensitive search and replace
+  -t,  --template  <tpl>   Format line with placeholders: {line} and {n}
+  -I,  --ignore-case       Case-insensitive search, replace, and filters
+       --keep      <text>  Only keep lines containing <text>
+       --drop      <text>  Drop lines containing <text>
+       --dedup             Remove duplicate lines while preserving order
+       --upper             Convert each line to uppercase
+       --lower             Convert each line to lowercase
   -o,  --output    <file>  Output file to save changes (single input only)
   -i,  --in-place          Edit input file(s) directly
   -b,  --backup            Create a .bak backup of target file(s) if they exist
@@ -121,6 +132,33 @@ while [[ "$#" -gt 0 ]]; do
         [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
         replace_texts+=("$2")
         shift 2
+        ;;
+    -t | --template)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        template_str="$2"
+        shift 2
+        ;;
+    --keep)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        keep_filters+=("$2")
+        shift 2
+        ;;
+    --drop)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        drop_filters+=("$2")
+        shift 2
+        ;;
+    --dedup)
+        dedup_mode=1
+        shift
+        ;;
+    --upper)
+        case_mode="upper"
+        shift
+        ;;
+    --lower)
+        case_mode="lower"
+        shift
         ;;
     -I | --ignore-case)
         ignore_case=1
@@ -228,9 +266,12 @@ trim_whitespace() {
 
 line_count=0
 modified_count=0
+dropped_count=0
 
 process_stream() {
-    local line orig_line prev_nocasematch=0
+    local line orig_line prev_nocasematch=0 kept=1 dropped=0 out_num=0
+    local -A seen_lines=()
+
     if [[ "$ignore_case" -eq 1 ]]; then
         shopt -q nocasematch && prev_nocasematch=1
         shopt -s nocasematch
@@ -240,21 +281,88 @@ process_stream() {
         line_count=$((line_count + 1))
         orig_line="$line"
 
+        # 1. Trim whitespace jika diminta
         if [[ "$trim_mode" -eq 1 ]]; then
             line=$(trim_whitespace "$line")
         fi
 
+        # 2. Skip empty lines
         if [[ "$skip_empty" -eq 1 && -z "$line" ]]; then
             printf '\n'
             continue
         fi
 
-        [[ -n "$add_first" ]] && line="${add_first}${line}"
-        [[ -n "$add_end" ]] && line="${line}${add_end}"
+        # 3. Filter --keep (harus cocok minimal satu pattern jika ditentukan)
+        if [[ ${#keep_filters[@]} -gt 0 ]]; then
+            kept=0
+            for kf in "${keep_filters[@]}"; do
+                if [[ "$line" == *"$kf"* ]]; then
+                    kept=1
+                    break
+                fi
+            done
+            if [[ "$kept" -eq 0 ]]; then
+                dropped_count=$((dropped_count + 1))
+                log_dbg "L${line_count}: [dropped by --keep]"
+                continue
+            fi
+        fi
 
+        # 4. Filter --drop (buang jika cocok salah satu pattern)
+        if [[ ${#drop_filters[@]} -gt 0 ]]; then
+            dropped=0
+            for df in "${drop_filters[@]}"; do
+                if [[ "$line" == *"$df"* ]]; then
+                    dropped=1
+                    break
+                fi
+            done
+            if [[ "$dropped" -eq 1 ]]; then
+                dropped_count=$((dropped_count + 1))
+                log_dbg "L${line_count}: [dropped by --drop]"
+                continue
+            fi
+        fi
+
+        # 5. Deduplikasi (menjaga urutan asli)
+        if [[ "$dedup_mode" -eq 1 ]]; then
+            local key="$line"
+            if [[ "$ignore_case" -eq 1 ]]; then
+                key="${line,,}"
+            fi
+            if [[ -n "${seen_lines["$key"]+x}" ]]; then
+                dropped_count=$((dropped_count + 1))
+                log_dbg "L${line_count}: [duplicate removed]"
+                continue
+            fi
+            seen_lines["$key"]=1
+        fi
+
+        out_num=$((out_num + 1))
+
+        # 6. Transformasi kapitalisasi
+        if [[ "$case_mode" == "upper" ]]; then
+            line="${line^^}"
+        elif [[ "$case_mode" == "lower" ]]; then
+            line="${line,,}"
+        fi
+
+        # 7. Find & replace
         for ((i = 0; i < ${#select_texts[@]}; i++)); do
             line="${line//"${select_texts[i]}"/"${replace_texts[i]}"}"
         done
+
+        # 8. Prefix & suffix
+        [[ -n "$add_first" ]] && line="${add_first}${line}"
+        [[ -n "$add_end" ]] && line="${line}${add_end}"
+
+        # 9. Template ({line} dan {n})
+        if [[ -n "$template_str" ]]; then
+            local rendered="$template_str"
+            rendered="${rendered//\{n\}/$out_num}"
+            rendered="${rendered//\{line\}/$line}"
+            line="$rendered"
+        fi
 
         if [[ "$line" != "$orig_line" ]]; then
             modified_count=$((modified_count + 1))
@@ -269,6 +377,14 @@ process_stream() {
     fi
 }
 
+summary_msg() {
+    local msg="${modified_count}/${line_count} lines modified"
+    if [[ "$dropped_count" -gt 0 ]]; then
+        msg="${msg}, ${dropped_count} dropped"
+    fi
+    printf '%s' "$msg"
+}
+
 # Eksekusi untuk dry-run
 if [[ "$dry_run" -eq 1 ]]; then
     log_wrn "Dry-run mode enabled (no files will be modified)"
@@ -281,7 +397,7 @@ if [[ "$dry_run" -eq 1 ]]; then
         log_inf "Reading input from stdin"
         process_stream
     fi
-    log_inf "Preview finished: ${modified_count}/${line_count} lines modified"
+    log_inf "Preview finished: $(summary_msg)"
     exit 0
 fi
 
@@ -290,6 +406,7 @@ if [[ "$in_place" -eq 1 ]]; then
     for f in "${input_files[@]}"; do
         line_count=0
         modified_count=0
+        dropped_count=0
         log_inf "Processing ${f}"
         tmp_file=$(mktemp) || { log_err "Failed to create temporary file"; exit 1; }
         trap 'rm -f "$tmp_file"' EXIT
@@ -302,7 +419,7 @@ if [[ "$in_place" -eq 1 ]]; then
         fi
 
         mv "$tmp_file" "$f"
-        log_ok "Saved to ${f} (${modified_count}/${line_count} lines modified)"
+        log_ok "Saved to ${f} ($(summary_msg))"
     done
     exit 0
 fi
@@ -326,7 +443,7 @@ if [[ -n "$output_file" ]]; then
     fi
 
     mv "$tmp_file" "$output_file"
-    log_ok "Saved to ${output_file} (${modified_count}/${line_count} lines modified)"
+    log_ok "Saved to ${output_file} ($(summary_msg))"
 else
     if [[ ${#input_files[@]} -gt 0 ]]; then
         for f in "${input_files[@]}"; do
@@ -337,5 +454,5 @@ else
         log_inf "Reading input from stdin"
         process_stream
     fi
-    log_ok "Finished: ${modified_count}/${line_count} lines modified"
+    log_ok "Finished: $(summary_msg)"
 fi

@@ -57,5 +57,25 @@ echo "old b" > "$TMP_DIR/m2.txt"
 test "$(cat "$TMP_DIR/m1.txt")" = "new a" || { echo "FAIL Test 10 m1"; exit 1; }
 test "$(cat "$TMP_DIR/m2.txt")" = "new b" || { echo "FAIL Test 10 m2"; exit 1; }
 
+echo "=== Test 11: Template (-t) with {line} and {n} ==="
+out=$(printf "alpha\nbeta\n" | "$SCRIPT" -t "{n}: https://{line}" -q)
+expected=$(printf "1: https://alpha\n2: https://beta")
+test "$out" = "$expected" || { echo "FAIL Test 11: got '$out'"; exit 1; }
+
+echo "=== Test 12: Deduplication (--dedup) preserving order ==="
+out=$(printf "b\na\nb\nc\na\n" | "$SCRIPT" --dedup -q)
+expected=$(printf "b\na\nc")
+test "$out" = "$expected" || { echo "FAIL Test 12: got '$out'"; exit 1; }
+
+echo "=== Test 13: Uppercase & lowercase ==="
+out=$(echo "Hello World" | "$SCRIPT" --upper -q)
+test "$out" = "HELLO WORLD" || { echo "FAIL Test 13a: got '$out'"; exit 1; }
+out=$(echo "Hello World" | "$SCRIPT" --lower -q)
+test "$out" = "hello world" || { echo "FAIL Test 13b: got '$out'"; exit 1; }
+
+echo "=== Test 14: Keep & drop filters ==="
+out=$(printf "api.example.com\ndev.example.com\nadmin.test.com\n" | "$SCRIPT" --keep "example.com" --drop "dev." -q)
+test "$out" = "api.example.com" || { echo "FAIL Test 14: got '$out'"; exit 1; }
+
 
 echo "All tests passed!"
