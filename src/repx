@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+
+set -o pipefail
+
+VERSION="1.0.0"
+
+add_first=""
+add_end=""
+output_file=""
+input_file=""
+backup_mode=0
+quiet_mode=0
+verbose_mode=0
+in_place=0
+dry_run=0
+trim_mode=0
+skip_empty=0
+ignore_case=0
+declare -a select_texts=()
+declare -a replace_texts=()
+
+log_inf() {
+    [[ "$quiet_mode" -eq 0 ]] && printf '[INF] %s\n' "$1" >&2
+}
+
+log_ok() {
+    [[ "$quiet_mode" -eq 0 ]] && printf '[OK]  %s\n' "$1" >&2
+}
+
+log_wrn() {
+    [[ "$quiet_mode" -eq 0 ]] && printf '[WRN] %s\n' "$1" >&2
+}
+
+log_err() {
+    printf '[ERR] %s\n' "$1" >&2
+}
+
+log_dbg() {
+    [[ "$verbose_mode" -eq 1 && "$quiet_mode" -eq 0 ]] && printf '[DBG] %s\n' "$1" >&2
+}
+
+show_banner() {
+    [[ "$quiet_mode" -eq 1 ]] && return
+    cat >&2 <<EOF
+
+╦═╗┌─┐┌─┐─┐ ┬
+╠╦╝├┤ ├─┘┌┴┬┘
+╩╚═└─┘┴  ┴ └─  v${VERSION}
+
+        fast & safe line text transformer
+
+EOF
+}
+
+show_help() {
+    show_banner
+    cat >&2 <<EOF
+Usage: repx [file] [options]
+   or: cat [file] | repx [options]
+
+Options:
+  -h,  --help              Display this help message
+  -V,  --version           Display version information
+  -v,  --verbose           Display verbose processing logs
+  -q,  --quiet, --silent   Silent mode, suppress banner and status logs
+  -af, --add-first <text>  Add <text> at the beginning of each line
+  -ae, --add-end   <text>  Add <text> at the end of each line
+  -s,  --select    <text>  Text to be replaced (must not be empty)
+  -r,  --replace   <text>  Replacement text (can be empty "" to delete text)
+  -I,  --ignore-case       Case-insensitive search and replace
+  -o,  --output    <file>  Output file to save changes (default: stdout)
+  -i,  --in-place          Edit the input file directly
+  -b,  --backup            Create a .bak backup of the target file if it exists
+  -n,  --dry-run           Preview output without modifying any file
+       --trim              Remove leading and trailing whitespace on each line
+       --skip-empty        Leave empty lines untouched
+       --                  End of options (treat remaining args as filenames)
+EOF
+}
+
+# Pre-check -q/--quiet/-silent/--silent before '--'
+for arg in "$@"; do
+    [[ "$arg" == "--" ]] && break
+    [[ "$arg" == "-q" || "$arg" == "--quiet" || "$arg" == "-silent" || "$arg" == "--silent" ]] && quiet_mode=1
+done
+
+if [[ "$#" -eq 0 ]]; then
+    show_help
+    exit 1
+fi
+
+end_of_options=0
+while [[ "$#" -gt 0 ]]; do
+    if [[ "$end_of_options" -eq 1 ]]; then
+        if [[ -z "$input_file" ]]; then
+            input_file="$1"
+            shift
+            continue
+        else
+            log_err "Multiple input files provided: '$input_file' and '$1'"
+            exit 1
+        fi
+    fi
+
+    case "$1" in
+    --)
+        end_of_options=1
+        shift
+        ;;
+    -af | --add-first)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        add_first="$2"
+        shift 2
+        ;;
+    -ae | --add-end)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        add_end="$2"
+        shift 2
+        ;;
+    -s | --select)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        select_texts+=("$2")
+        shift 2
+        ;;
+    -r | --replace)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        replace_texts+=("$2")
+        shift 2
+        ;;
+    -I | --ignore-case)
+        ignore_case=1
+        shift
+        ;;
+    -o | --output)
+        [[ $# -lt 2 ]] && { log_err "Option $1 requires an argument"; exit 1; }
+        output_file="$2"
+        shift 2
+        ;;
+    -i | --in-place)
+        in_place=1
+        shift
+        ;;
+    -b | --backup)
+        backup_mode=1
+        shift
+        ;;
+    -n | --dry-run)
+        dry_run=1
+        shift
+        ;;
+    --trim)
+        trim_mode=1
+        shift
+        ;;
+    --skip-empty)
+        skip_empty=1
+        shift
+        ;;
+    -q | --quiet | -silent | --silent)
+        quiet_mode=1
+        shift
+        ;;
+    -v | --verbose)
+        verbose_mode=1
+        shift
+        ;;
+    -V | --version)
+        printf 'repx v%s\n' "$VERSION"
+        exit 0
+        ;;
+    -h | --help)
+        show_help
+        exit 0
+        ;;
+    -*)
+        log_err "Unknown option: $1"
+        exit 1
+        ;;
+    *)
+        if [[ -z "$input_file" ]]; then
+            input_file="$1"
+            shift
+        else
+            log_err "Multiple input files provided: '$input_file' and '$1'"
+            exit 1
+        fi
+        ;;
+    esac
+done
+
+# Validation
+if [[ ${#select_texts[@]} -ne ${#replace_texts[@]} ]]; then
+    log_err "Each -s (--select) must have a corresponding -r (--replace)"
+    exit 1
+fi
+
+for select in "${select_texts[@]}"; do
+    if [[ -z "$select" ]]; then
+        log_err "Selected text (-s) must not be empty"
+        exit 1
+    fi
+done
+
+if [[ -n "$input_file" && ! -f "$input_file" ]]; then
+    log_err "Input file not found: $input_file"
+    exit 1
+fi
+
+if [[ "$in_place" -eq 1 ]]; then
+    if [[ -z "$input_file" ]]; then
+        log_err "-i/--in-place requires an input file"
+        exit 1
+    fi
+    if [[ -n "$output_file" ]]; then
+        log_err "Cannot use -i/--in-place and -o/--output together"
+        exit 1
+    fi
+    output_file="$input_file"
+fi
+
+# Show banner only if stdout is connected to a terminal (not a pipe)
+if [[ -t 1 ]]; then
+    show_banner
+fi
+
+trim_whitespace() {
+    local str="$1"
+    str="${str#"${str%%[![:space:]]*}"}"
+    str="${str%"${str##*[![:space:]]}"}"
+    printf '%s' "$str"
+}
+
+line_count=0
+modified_count=0
+
+process_stream() {
+    local line orig_line prev_nocasematch=0
+    if [[ "$ignore_case" -eq 1 ]]; then
+        shopt -q nocasematch && prev_nocasematch=1
+        shopt -s nocasematch
+    fi
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line_count=$((line_count + 1))
+        orig_line="$line"
+
+        if [[ "$trim_mode" -eq 1 ]]; then
+            line=$(trim_whitespace "$line")
+        fi
+
+        if [[ "$skip_empty" -eq 1 && -z "$line" ]]; then
+            printf '\n'
+            continue
+        fi
+
+        [[ -n "$add_first" ]] && line="${add_first}${line}"
+        [[ -n "$add_end" ]] && line="${line}${add_end}"
+
+        for ((i = 0; i < ${#select_texts[@]}; i++)); do
+            line="${line//"${select_texts[i]}"/"${replace_texts[i]}"}"
+        done
+
+        if [[ "$line" != "$orig_line" ]]; then
+            modified_count=$((modified_count + 1))
+            log_dbg "L${line_count}: '${orig_line}' -> '${line}'"
+        fi
+
+        printf '%s\n' "$line"
+    done
+
+    if [[ "$ignore_case" -eq 1 && "$prev_nocasematch" -eq 0 ]]; then
+        shopt -u nocasematch
+    fi
+}
+
+# Execution
+if [[ -n "$input_file" ]]; then
+    log_inf "Reading input from ${input_file}"
+else
+    log_inf "Reading input from stdin"
+fi
+
+if [[ "$dry_run" -eq 1 ]]; then
+    log_wrn "Dry-run mode enabled (no files will be modified)"
+    if [[ -n "$input_file" ]]; then
+        process_stream <"$input_file"
+    else
+        process_stream
+    fi
+    log_inf "Preview finished: ${modified_count}/${line_count} lines modified"
+    exit 0
+fi
+
+if [[ -n "$output_file" ]]; then
+    tmp_file=$(mktemp) || { log_err "Failed to create temporary file"; exit 1; }
+    trap 'rm -f "$tmp_file"' EXIT
+
+    if [[ -n "$input_file" ]]; then
+        process_stream <"$input_file" >"$tmp_file"
+    else
+        process_stream >"$tmp_file"
+    fi
+
+    if [[ -e "$output_file" && "$backup_mode" -eq 1 ]]; then
+        cp "$output_file" "${output_file}.bak"
+        log_inf "Backup created: ${output_file}.bak"
+    fi
+
+    mv "$tmp_file" "$output_file"
+    log_ok "Saved to ${output_file} (${modified_count}/${line_count} lines modified)"
+else
+    if [[ -n "$input_file" ]]; then
+        process_stream <"$input_file"
+    else
+        process_stream
+    fi
+    log_ok "Finished: ${modified_count}/${line_count} lines modified"
+fi

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT="./src/repx"
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+echo "=== Test 1: Help & Version flags ==="
+"$SCRIPT" -h > /dev/null
+ver=$("$SCRIPT" --version)
+[[ "$ver" == repx* ]] || { echo "FAIL Test 1: got '$ver'"; exit 1; }
+
+echo "=== Test 2: Pipe + add-first + add-end ==="
+out=$(printf "hello\nworld" | "$SCRIPT" -af ">> " -ae " !")
+expected=$(printf ">> hello !\n>> world !")
+test "$out" = "$expected" || { echo "FAIL Test 2: got '$out'"; exit 1; }
+
+echo "=== Test 3: Select & replace (including empty replacement) ==="
+out=$(echo "foo bar baz" | "$SCRIPT" -s "bar" -r "qux" -s " baz" -r "")
+test "$out" = "foo qux" || { echo "FAIL Test 3: got '$out'"; exit 1; }
+
+echo "=== Test 4: In-place edit with backup (no trailing newline) ==="
+printf "line1\nline2" > "$TMP_DIR/test.txt"
+"$SCRIPT" "$TMP_DIR/test.txt" -i -b -s "line" -r "baris" -q
+test -f "$TMP_DIR/test.txt.bak" || { echo "FAIL Test 4: backup not created"; exit 1; }
+test "$(cat "$TMP_DIR/test.txt")" = "$(printf "baris1\nbaris2")" || { echo "FAIL Test 4: wrong content"; exit 1; }
+
+echo "=== Test 5: Same input and output file via -o ==="
+echo "abc" > "$TMP_DIR/same.txt"
+"$SCRIPT" "$TMP_DIR/same.txt" -af "[" -ae "]" -o "$TMP_DIR/same.txt" -q
+test "$(cat "$TMP_DIR/same.txt")" = "[abc]" || { echo "FAIL Test 5: got '$(cat "$TMP_DIR/same.txt")'"; exit 1; }
+
+echo "=== Test 6: Dry-run does not modify file ==="
+echo "original" > "$TMP_DIR/dry.txt"
+out=$("$SCRIPT" "$TMP_DIR/dry.txt" -i -n -s "original" -r "changed" -q)
+test "$out" = "changed" || { echo "FAIL Test 6: dry-run output got '$out'"; exit 1; }
+test "$(cat "$TMP_DIR/dry.txt")" = "original" || { echo "FAIL Test 6: file was modified!"; exit 1; }
+
+echo "=== Test 7: Trim & skip-empty ==="
+out=$(printf "  hello  \n\n   world\t\n" | "$SCRIPT" --trim --skip-empty -af "[" -ae "]")
+expected=$(printf "[hello]\n\n[world]")
+test "$out" = "$expected" || { echo "FAIL Test 7: got '$out'"; exit 1; }
+
+echo "=== Test 8: Case-insensitive replace (-I) ==="
+out=$(echo "Hello hello HELLO" | "$SCRIPT" -I -s "hello" -r "hi" -q)
+test "$out" = "hi hi hi" || { echo "FAIL Test 8: got '$out'"; exit 1; }
+
+echo "=== Test 9: End of options (--) with leading dash filename ==="
+echo "dashfile" > "$TMP_DIR/-weird.txt"
+out=$("$SCRIPT" -af "> " -q -- "$TMP_DIR/-weird.txt")
+test "$out" = "> dashfile" || { echo "FAIL Test 9: got '$out'"; exit 1; }
+
+echo "All tests passed!"
