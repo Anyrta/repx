@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -19,7 +21,7 @@ func Run(args []string) int {
 
 	var cfg processor.Config
 	var inputFiles, selects, replaces []string
-	var outputFile string
+	var outputFile, appendFile string
 	inPlace, backupMode, dryRun := false, false, false
 
 	for _, a := range args {
@@ -101,6 +103,14 @@ func Run(args []string) int {
 			cfg.CaseMode = "lower"
 		case "-I", "--ignore-case":
 			cfg.IgnoreCase = true
+		case "-E", "--regexp":
+			cfg.UseRegex = true
+		case "-a", "--append":
+			v, ok := needArg()
+			if !ok {
+				return 1
+			}
+			appendFile = v
 		case "-o", "--output":
 			v, ok := needArg()
 			if !ok {
@@ -166,6 +176,12 @@ func Run(args []string) int {
 			return 1
 		}
 	}
+	if appendFile != "" {
+		if inPlace || outputFile != "" {
+			log.Err("Cannot use -a/--append with -i/--in-place or -o/--output")
+			return 1
+		}
+	}
 	if outputFile != "" && len(inputFiles) > 1 {
 		log.Err("Cannot use -o/--output with multiple input files (use -i/--in-place instead)")
 		return 1
@@ -179,6 +195,9 @@ func Run(args []string) int {
 
 	if dryRun {
 		return runStream(log, inputFiles, cfg, true)
+	}
+	if appendFile != "" {
+		return runAppend(log, inputFiles, appendFile, cfg)
 	}
 	if inPlace {
 		return runInPlace(log, inputFiles, cfg, backupMode)
@@ -320,5 +339,75 @@ func runOutputFile(log Logger, inputFiles []string, outputFile string, cfg proce
 		return 1
 	}
 	log.Ok(fmt.Sprintf("Saved to %s (%s)", outputFile, st.Summary()))
+	return 0
+}
+
+func runAppend(log Logger, inputFiles []string, targetFile string, cfg processor.Config) int {
+	existing := make(map[string]struct{})
+	if f, err := os.Open(targetFile); err == nil {
+		sc := bufio.NewScanner(f)
+		buf := make([]byte, 64*1024)
+		sc.Buffer(buf, 10*1024*1024)
+		for sc.Scan() {
+			key := sc.Text()
+			if cfg.IgnoreCase {
+				key = strings.ToLower(key)
+			}
+			existing[key] = struct{}{}
+		}
+		f.Close()
+	}
+
+	out, err := os.OpenFile(targetFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		log.Err("Failed to open append target: " + err.Error())
+		return 1
+	}
+	defer out.Close()
+
+	var readers []io.Reader
+	if len(inputFiles) > 0 {
+		for _, f := range inputFiles {
+			file, err := os.Open(f)
+			if err != nil {
+				log.Err(err.Error())
+				return 1
+			}
+			defer file.Close()
+			readers = append(readers, file)
+		}
+	} else {
+		readers = append(readers, os.Stdin)
+	}
+
+	var buf bytes.Buffer
+	for _, r := range readers {
+		if _, err := processor.Process(r, &buf, cfg); err != nil {
+			log.Err(err.Error())
+			return 1
+		}
+	}
+
+	added := 0
+	sc := bufio.NewScanner(&buf)
+	for sc.Scan() {
+		line := sc.Text()
+		key := line
+		if cfg.IgnoreCase {
+			key = strings.ToLower(line)
+		}
+		if _, exists := existing[key]; exists {
+			continue
+		}
+		existing[key] = struct{}{}
+		if _, err := out.WriteString(line + "\n"); err != nil {
+			log.Err(err.Error())
+			return 1
+		}
+		fmt.Println(line)
+		added++
+	}
+
+	log.Ok(fmt.Sprintf("Appended %d new line(s) to %s", added, targetFile))
 	return 0
 }

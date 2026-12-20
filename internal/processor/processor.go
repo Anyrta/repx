@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -20,6 +21,7 @@ type Config struct {
 	CaseMode    string // "upper", "lower", or ""
 	Dedup       bool
 	IgnoreCase  bool
+	UseRegex    bool
 	Trim        bool
 	SkipEmpty   bool
 	KeepFilters []string
@@ -70,10 +72,42 @@ func containsMatch(line, substr string, ignoreCase bool) bool {
 	return strings.Contains(line, substr)
 }
 
+func compileRegex(pattern string, ignoreCase bool) (*regexp.Regexp, error) {
+	if ignoreCase {
+		pattern = "(?i)" + pattern
+	}
+	return regexp.Compile(pattern)
+}
+
 func Process(r io.Reader, w io.Writer, cfg Config) (Stats, error) {
 	var stats Stats
 	seen := make(map[string]struct{})
 	outNum := 0
+
+	var keepRe, dropRe, replaceRe []*regexp.Regexp
+	if cfg.UseRegex {
+		for _, kf := range cfg.KeepFilters {
+			re, err := compileRegex(kf, cfg.IgnoreCase)
+			if err != nil {
+				return stats, fmt.Errorf("invalid --keep regex %q: %w", kf, err)
+			}
+			keepRe = append(keepRe, re)
+		}
+		for _, df := range cfg.DropFilters {
+			re, err := compileRegex(df, cfg.IgnoreCase)
+			if err != nil {
+				return stats, fmt.Errorf("invalid --drop regex %q: %w", df, err)
+			}
+			dropRe = append(dropRe, re)
+		}
+		for _, pair := range cfg.Replaces {
+			re, err := compileRegex(pair.Select, cfg.IgnoreCase)
+			if err != nil {
+				return stats, fmt.Errorf("invalid -s regex %q: %w", pair.Select, err)
+			}
+			replaceRe = append(replaceRe, re)
+		}
+	}
 
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 64*1024)
@@ -106,10 +140,19 @@ func Process(r io.Reader, w io.Writer, cfg Config) (Stats, error) {
 
 		if len(cfg.KeepFilters) > 0 {
 			kept := false
-			for _, kf := range cfg.KeepFilters {
-				if containsMatch(line, kf, cfg.IgnoreCase) {
-					kept = true
-					break
+			if cfg.UseRegex {
+				for _, re := range keepRe {
+					if re.MatchString(line) {
+						kept = true
+						break
+					}
+				}
+			} else {
+				for _, kf := range cfg.KeepFilters {
+					if containsMatch(line, kf, cfg.IgnoreCase) {
+						kept = true
+						break
+					}
 				}
 			}
 			if !kept {
@@ -121,10 +164,19 @@ func Process(r io.Reader, w io.Writer, cfg Config) (Stats, error) {
 
 		if len(cfg.DropFilters) > 0 {
 			dropped := false
-			for _, df := range cfg.DropFilters {
-				if containsMatch(line, df, cfg.IgnoreCase) {
-					dropped = true
-					break
+			if cfg.UseRegex {
+				for _, re := range dropRe {
+					if re.MatchString(line) {
+						dropped = true
+						break
+					}
+				}
+			} else {
+				for _, df := range cfg.DropFilters {
+					if containsMatch(line, df, cfg.IgnoreCase) {
+						dropped = true
+						break
+					}
 				}
 			}
 			if dropped {
@@ -156,8 +208,10 @@ func Process(r io.Reader, w io.Writer, cfg Config) (Stats, error) {
 			line = strings.ToLower(line)
 		}
 
-		for _, pair := range cfg.Replaces {
-			if cfg.IgnoreCase {
+		for idx, pair := range cfg.Replaces {
+			if cfg.UseRegex {
+				line = replaceRe[idx].ReplaceAllString(line, pair.Replace)
+			} else if cfg.IgnoreCase {
 				line = replaceAllFold(line, pair.Select, pair.Replace)
 			} else {
 				line = strings.ReplaceAll(line, pair.Select, pair.Replace)
